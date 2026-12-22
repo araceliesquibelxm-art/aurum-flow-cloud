@@ -1,0 +1,5 @@
+AURUM FLOW 1.1 — comprobación del procesador
+Fuente: archivos proporcionados por el usuario, 15-12-2026 UTC.
+Time & Sales: 252,183 ejecuciones válidas; volumen total 49,592.531; compra agresora 24,859.688; venta agresora 24,732.843; delta neto +126.845; RPI volumen 6,511.037; VWAP 3,702.89501; percentil 99 tamaño 2.613; 1,440 minutos activos.
+Orderbook 200: 2 snapshots; 666,382 deltas; 1,440 minutos reconstruidos; imbalance promedio top 10 -0.0051053; spread promedio 0.01181736.
+Nota: el volumen se expresa en las unidades entregadas por el archivo Bybit. No se infiere la identidad de los participantes. Reducciones de órdenes no distinguen por sí solas cancelaciones y ejecuciones.
