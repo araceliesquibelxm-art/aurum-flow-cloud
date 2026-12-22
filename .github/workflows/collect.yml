@@ -1,27 +1,32 @@
-
 name: AURUM FLOW - Descarga y procesamiento diario
 
 on:
   schedule:
+    # Diario 09:20 UTC = 05:20 America/La_Paz. GitHub puede retrasar cron.
     - cron: '20 9 * * *'
   workflow_dispatch:
     inputs:
+      run_backfill_batch:
+        description: 'Procesar ahora el siguiente bloque del histórico (14 días)'
+        required: false
+        default: false
+        type: boolean
       start_date:
-        description: 'Fecha UTC inicial YYYY-MM-DD'
+        description: 'Rango manual UTC: fecha inicial YYYY-MM-DD (opcional)'
         required: false
         type: string
       end_date:
-        description: 'Fecha UTC final YYYY-MM-DD'
+        description: 'Rango manual UTC: fecha final YYYY-MM-DD (opcional)'
         required: false
         type: string
       lookback_days:
-        description: 'Días recientes a reintentar'
+        description: 'Días recientes a reintentar en modo manual (1-30)'
         required: false
         default: '14'
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: aurum-flow-daily-collector
@@ -33,26 +38,68 @@ jobs:
     timeout-minutes: 300
     steps:
       - name: Descargar código
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: true
       - name: Preparar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-
       - name: Instalar dependencias
         run: python -m pip install -r collector/requirements.txt
 
-      - name: Recolectar y guardar en Drive
+      - name: Reintentar días recientes (modo compacto)
+        if: github.event_name == 'schedule'
+        env:
+          AFLOW_WEBAPP_URL: ${{ secrets.AFLOW_WEBAPP_URL }}
+          AFLOW_UPLOAD_TOKEN: ${{ secrets.AFLOW_UPLOAD_TOKEN }}
+        run: python collector/collect.py --lookback-days 14 --compact-history
+
+      - name: Rango manual solicitado
+        if: github.event_name == 'workflow_dispatch' && inputs.start_date != '' && inputs.end_date != '' && !inputs.run_backfill_batch
+        env:
+          AFLOW_WEBAPP_URL: ${{ secrets.AFLOW_WEBAPP_URL }}
+          AFLOW_UPLOAD_TOKEN: ${{ secrets.AFLOW_UPLOAD_TOKEN }}
+        run: python collector/collect.py --start-date "${{ inputs.start_date }}" --end-date "${{ inputs.end_date }}" --compact-history
+
+      - name: Reintento manual de días recientes
+        if: github.event_name == 'workflow_dispatch' && inputs.start_date == '' && inputs.end_date == '' && !inputs.run_backfill_batch
+        env:
+          AFLOW_WEBAPP_URL: ${{ secrets.AFLOW_WEBAPP_URL }}
+          AFLOW_UPLOAD_TOKEN: ${{ secrets.AFLOW_UPLOAD_TOKEN }}
+        run: python collector/collect.py --lookback-days "${{ inputs.lookback_days || '14' }}" --compact-history
+
+      - name: Procesar siguiente bloque del histórico (14 días)
+        if: github.event_name == 'schedule' || inputs.run_backfill_batch
         env:
           AFLOW_WEBAPP_URL: ${{ secrets.AFLOW_WEBAPP_URL }}
           AFLOW_UPLOAD_TOKEN: ${{ secrets.AFLOW_UPLOAD_TOKEN }}
         shell: bash
         run: |
-          if [[ -n "${{ inputs.start_date }}" && -n "${{ inputs.end_date }}" ]]; then
-            python collector/collect.py --start-date "${{ inputs.start_date }}" --end-date "${{ inputs.end_date }}"
+          set -euo pipefail
+          CURSOR_FILE=".github/backfill_cursor.txt"
+          mkdir -p .github
+          if [[ -s "$CURSOR_FILE" ]]; then
+            START="$(tr -d ' \r\n' < "$CURSOR_FILE")"
           else
-            DAYS="${{ inputs.lookback_days }}"
-            if [[ -z "$DAYS" ]]; then DAYS=14; fi
-            python collector/collect.py --lookback-days "$DAYS"
+            START="2026-03-09"
           fi
+          YESTERDAY="$(date -u -d 'yesterday' +%F)"
+          if [[ "$START" > "$YESTERDAY" ]]; then
+            echo "Backfill histórico al día. Cursor=$START; último día cerrado=$YESTERDAY"
+            exit 0
+          fi
+          END="$(date -u -d "$START + 13 days" +%F)"
+          if [[ "$END" > "$YESTERDAY" ]]; then END="$YESTERDAY"; fi
+          echo "Histórico compacto UTC: $START hasta $END"
+          python collector/collect.py --start-date "$START" --end-date "$END" --compact-history
+          NEXT="$(date -u -d "$END + 1 day" +%F)"
+          printf '%s\n' "$NEXT" > "$CURSOR_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$CURSOR_FILE"
+          if ! git diff --cached --quiet; then
+            git commit -m "Advance AURUM FLOW historical cursor to $NEXT"
+            git push
+          fi
+          echo "Siguiente bloque comienza: $NEXT"
